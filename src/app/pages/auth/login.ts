@@ -1,12 +1,16 @@
 import { Component, inject, signal } from '@angular/core';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { finalize } from 'rxjs';
 
-import { PASSWORD_DEMO } from '../../core/data/datos-iniciales';
+import { mensajeDeError } from '../../core/api/errores';
 import { AuthService } from '../../core/services/auth.service';
 import { NotificacionService } from '../../core/services/notificacion.service';
 import { correoValido } from '../../core/validators/validadores';
 import { ErrorCampo } from '../../shared/error-campo';
+
+/** Contraseña de las cuentas de prueba creadas por los scripts SQL. */
+const PASSWORD_DEMO = 'DemoForo2026!';
 
 @Component({
   selector: 'app-login',
@@ -64,7 +68,7 @@ import { ErrorCampo } from '../../shared/error-campo';
                   <a routerLink="/recuperar" class="small">¿Olvidaste tu contraseña?</a>
                 </div>
 
-                <button type="submit" class="btn btn-primario w-100 py-2">
+                <button type="submit" class="btn btn-primario w-100 py-2" [disabled]="enviando()">
                   <i class="bi bi-box-arrow-in-right me-1"></i>Ingresar
                 </button>
               </form>
@@ -100,6 +104,7 @@ export class Login {
   private readonly notificaciones = inject(NotificacionService);
 
   protected readonly verPassword = signal(false);
+  protected readonly enviando = signal(false);
   protected readonly error = signal<string | null>(null);
   protected readonly passwordDemo = PASSWORD_DEMO;
   protected readonly cuentasDemo = [
@@ -126,22 +131,30 @@ export class Login {
       return;
     }
 
-    const { email, password } = this.form.getRawValue();
-    const resultado = this.auth.login(email, password);
-
-    if (!resultado.ok) {
-      const mensajes = {
-        credenciales: 'Correo o contraseña incorrectos.',
-        inactivo: 'Tu cuenta está desactivada. Contacta a un administrador.',
-        bloqueado: 'Demasiados intentos fallidos. Recupera tu contraseña para continuar.',
-      };
-      this.error.set(mensajes[resultado.motivo]);
-      this.form.controls.password.reset('');
+    const { email, password, recordar } = this.form.getRawValue();
+    if (this.auth.bloqueado(email)) {
+      this.error.set('Demasiados intentos fallidos. Recupera tu contraseña para continuar.');
       return;
     }
 
-    this.notificaciones.exito(`Hola, ${resultado.usuario.nombre}.`, 'Sesión iniciada');
-    const volver = this.route.snapshot.queryParamMap.get('volver');
-    this.router.navigateByUrl(volver && volver.startsWith('/') ? volver : '/');
+    this.enviando.set(true);
+    this.auth
+      .login(email, password, recordar)
+      .pipe(finalize(() => this.enviando.set(false)))
+      .subscribe({
+        next: (usuario) => {
+          this.notificaciones.exito(`Hola, ${usuario.nombre}.`, 'Sesión iniciada');
+          const volver = this.route.snapshot.queryParamMap.get('volver');
+          void this.router.navigateByUrl(volver?.startsWith('/') ? volver : '/');
+        },
+        error: (error) => {
+          this.error.set(
+            error.status === 401
+              ? 'Correo o contraseña incorrectos, o la cuenta está desactivada.'
+              : mensajeDeError(error),
+          );
+          this.form.controls.password.reset('');
+        },
+      });
   }
 }

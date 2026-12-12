@@ -1,11 +1,11 @@
-import { Component, computed, inject } from '@angular/core';
+import { Component, computed, inject, OnInit } from '@angular/core';
 import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
+import { forkJoin } from 'rxjs';
 
 import { CategoriaService } from '../../core/services/categoria.service';
 import { ForoService } from '../../core/services/foro.service';
 import { NotificacionService } from '../../core/services/notificacion.service';
 import { UsuarioService } from '../../core/services/usuario.service';
-import { ConfirmacionService } from '../../shared/confirmacion.service';
 
 /**
  * Contenedor del panel de administración (solo ADMIN) con sus sub-páginas.
@@ -20,9 +20,6 @@ import { ConfirmacionService } from '../../shared/confirmacion.service';
           <h1 class="h2 fw-bold mb-1"><i class="bi bi-speedometer2 me-2"></i>Administración</h1>
           <p class="mb-0 opacity-75">Gestión de usuarios, roles y categorías del foro</p>
         </div>
-        <button class="btn btn-outline-light btn-sm" type="button" (click)="restablecer()">
-          <i class="bi bi-arrow-repeat me-1"></i>Restablecer datos de demo
-        </button>
       </div>
     </section>
 
@@ -37,28 +34,7 @@ import { ConfirmacionService } from '../../shared/confirmacion.service';
     </section>
   `,
 })
-export class Admin {
-  private readonly usuarios = inject(UsuarioService);
-  private readonly categorias = inject(CategoriaService);
-  private readonly foro = inject(ForoService);
-  private readonly confirmacion = inject(ConfirmacionService);
-  private readonly notificaciones = inject(NotificacionService);
-
-  protected async restablecer(): Promise<void> {
-    const r = await this.confirmacion.confirmar({
-      titulo: 'Restablecer datos',
-      mensaje: 'Se perderán los cambios realizados y se cargarán los datos iniciales de la demostración.',
-      textoAceptar: 'Restablecer',
-      claseAceptar: 'btn-warning',
-    });
-    if (r.aceptado) {
-      this.usuarios.restablecer();
-      this.categorias.restablecer();
-      this.foro.restablecer();
-      this.notificaciones.info('Se cargaron los datos iniciales.', 'Datos restablecidos');
-    }
-  }
-}
+export class Admin {}
 
 @Component({
   selector: 'app-admin-resumen',
@@ -112,10 +88,11 @@ export class Admin {
     </div>
   `,
 })
-export class AdminResumen {
+export class AdminResumen implements OnInit {
   private readonly usuarios = inject(UsuarioService);
   private readonly categorias = inject(CategoriaService);
   private readonly foro = inject(ForoService);
+  private readonly notificaciones = inject(NotificacionService);
 
   protected readonly tarjetas = computed(() => {
     const e = this.foro.estadisticas();
@@ -133,7 +110,7 @@ export class AdminResumen {
     const datos = this.categorias.categorias().map((c) => ({
       nombre: c.nombre,
       color: c.color,
-      cantidad: this.foro.contarPorCategoria(c.id),
+      cantidad: this.foro.publicaciones().filter((p) => p.idCategoria === c.id).length,
     }));
     const max = Math.max(1, ...datos.map((d) => d.cantidad));
     return datos.map((d) => ({ ...d, porcentaje: (d.cantidad / max) * 100 }));
@@ -145,4 +122,8 @@ export class AdminResumen {
       cantidad: this.usuarios.usuarios().filter((u) => u.rol === rol).length,
     })),
   );
+
+  ngOnInit(): void {
+    forkJoin([this.usuarios.cargar(), this.foro.cargarModeracion()]).subscribe({ error: (error) => this.notificaciones.errorApi(error) });
+  }
 }

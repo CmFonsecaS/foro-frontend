@@ -2,7 +2,7 @@ import { DatePipe } from '@angular/common';
 import { Component, input } from '@angular/core';
 import { RouterLink } from '@angular/router';
 
-import { PublicacionVista } from '../core/services/foro.service';
+import { Publicacion } from '../core/models/modelos';
 
 @Component({
   selector: 'app-tarjeta-publicacion',
@@ -23,22 +23,14 @@ import { PublicacionVista } from '../core/services/foro.service';
           <a class="stretched-link link-body-emphasis text-decoration-none" [routerLink]="['/temas', p.id]">{{ p.titulo }}</a>
         </h3>
         <p class="card-text text-body-secondary texto-recortado flex-grow-1">{{ p.contenido }}</p>
-        <div class="d-flex flex-wrap gap-1 mb-2">
-          @for (e of p.etiquetas; track e) {
-            <span class="badge text-bg-light border">#{{ e }}</span>
-          }
-        </div>
         <div class="d-flex flex-wrap justify-content-between align-items-center small text-body-secondary gap-2">
           <span><i class="bi bi-person-circle me-1"></i>{{ p.autor }} · {{ p.fechaCreacion | date: 'd MMM y' }}</span>
-          <span>
-            <i class="bi bi-eye me-1"></i>{{ p.vistas }}
-            <i class="bi bi-chat-dots ms-2 me-1"></i>{{ p.cantidadComentarios }}
-          </span>
+          <span><i class="bi bi-chat-dots me-1"></i>{{ p.cantidadComentarios }}</span>
         </div>
       </div>
     </article>
   `,
 })
 export class TarjetaPublicacion {
-  readonly publicacion = input.required<PublicacionVista>();
+  readonly publicacion = input.required<Publicacion>();
 }

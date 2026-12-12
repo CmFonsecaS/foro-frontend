@@ -1,6 +1,7 @@
 import { DatePipe } from '@angular/common';
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, computed, inject, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { forkJoin } from 'rxjs';
 
 import { Rol, ROLES, Usuario } from '../../core/models/modelos';
 import { AuthService } from '../../core/services/auth.service';
@@ -11,7 +12,7 @@ import { ConfirmacionService } from '../../shared/confirmacion.service';
 
 /**
  * Gestión de usuarios (ADMIN): cambiar rol, activar/desactivar y eliminar.
- * Equivale a los endpoints de usuarios-service para el rol ADMIN.
+ * Usa los endpoints de usuarios-service para el rol ADMIN.
  */
 @Component({
   selector: 'app-admin-usuarios',
@@ -81,7 +82,7 @@ import { ConfirmacionService } from '../../shared/confirmacion.service';
     </div>
   `,
 })
-export class AdminUsuarios {
+export class AdminUsuarios implements OnInit {
   private readonly usuarios = inject(UsuarioService);
   private readonly foro = inject(ForoService);
   private readonly auth = inject(AuthService);
@@ -101,15 +102,29 @@ export class AdminUsuarios {
       .filter((u) => (!this.rolFiltro() || u.rol === this.rolFiltro()) && (!t || `${u.nombre} ${u.email}`.toLowerCase().includes(t)));
   });
 
+  ngOnInit(): void {
+    forkJoin([this.usuarios.cargar(), this.foro.cargarModeracion()]).subscribe({ error: (error) => this.notificaciones.errorApi(error) });
+  }
+
   protected cambiarRol(u: Usuario, rol: Rol): void {
-    this.usuarios.cambiarRol(u.id, rol);
-    this.notificaciones.exito(`${u.nombre} ahora es ${ROLES[rol].nombre}.`, 'Rol actualizado');
+    this.usuarios.cambiarRol(u.id, rol).subscribe({
+      next: () => this.notificaciones.exito(`${u.nombre} ahora es ${ROLES[rol].nombre}.`, 'Rol actualizado'),
+      error: (error) => this.revertir(error),
+    });
   }
 
   protected alternarEstado(u: Usuario): void {
     const estado = u.estado === 'ACTIVO' ? 'INACTIVO' : 'ACTIVO';
-    this.usuarios.cambiarEstado(u.id, estado);
-    this.notificaciones.info(`La cuenta de ${u.nombre} quedó ${estado.toLowerCase()}.`, 'Estado actualizado');
+    this.usuarios.cambiarEstado(u.id, estado).subscribe({
+      next: () => this.notificaciones.info(`La cuenta de ${u.nombre} quedó ${estado === 'ACTIVO' ? 'activa' : 'inactiva'}.`, 'Estado actualizado'),
+      error: (error) => this.revertir(error),
+    });
+  }
+
+  /** Informa el error y recarga la lista para que los controles muestren el valor real. */
+  private revertir(error: unknown): void {
+    this.notificaciones.errorApi(error);
+    this.usuarios.cargar().subscribe({ error: (e) => this.notificaciones.errorApi(e) });
   }
 
   protected async eliminar(u: Usuario): Promise<void> {
@@ -117,14 +132,16 @@ export class AdminUsuarios {
       this.notificaciones.aviso('El usuario tiene publicaciones o comentarios. Desactívalo en lugar de eliminarlo.', 'No se puede eliminar');
       return;
     }
-    const r = await this.confirmacion.confirmar({
+    const aceptado = await this.confirmacion.confirmar({
       titulo: 'Eliminar usuario',
       mensaje: `¿Eliminar la cuenta de ${u.nombre} (${u.email})?`,
       textoAceptar: 'Eliminar',
     });
-    if (r.aceptado) {
-      this.usuarios.eliminar(u.id);
-      this.notificaciones.exito('Usuario eliminado.');
+    if (aceptado) {
+      this.usuarios.eliminar(u.id).subscribe({
+        next: () => this.notificaciones.exito('Usuario eliminado.'),
+        error: (error) => this.notificaciones.errorApi(error),
+      });
     }
   }
 }

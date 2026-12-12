@@ -5,9 +5,7 @@ export interface SolicitudConfirmacion {
   mensaje: string;
   textoAceptar: string;
   claseAceptar: string;
-  /** Si es true, el modal pide un motivo obligatorio (ej. al banear). */
-  pedirMotivo: boolean;
-  resolver: (respuesta: { aceptado: boolean; motivo: string }) => void;
+  resolver: (aceptado: boolean) => void;
 }
 
 /**
@@ -22,18 +20,16 @@ export class ConfirmacionService {
     mensaje: string;
     textoAceptar?: string;
     claseAceptar?: string;
-    pedirMotivo?: boolean;
-  }): Promise<{ aceptado: boolean; motivo: string }> {
+  }): Promise<boolean> {
     return new Promise((resolve) => {
       this.solicitud.set({
         titulo: opciones.titulo,
         mensaje: opciones.mensaje,
         textoAceptar: opciones.textoAceptar ?? 'Confirmar',
         claseAceptar: opciones.claseAceptar ?? 'btn-danger',
-        pedirMotivo: opciones.pedirMotivo ?? false,
-        resolver: (respuesta) => {
+        resolver: (aceptado) => {
           this.solicitud.set(null);
-          resolve(respuesta);
+          resolve(aceptado);
         },
       });
     });

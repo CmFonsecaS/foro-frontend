@@ -1,16 +1,19 @@
-import { Component, computed, inject } from '@angular/core';
+import { Component, computed, inject, OnInit, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
+
+import { finalize } from 'rxjs';
 
 import { PluralPipe } from '../../shared/plural.pipe';
 import { AuthService } from '../../core/services/auth.service';
 import { CategoriaService } from '../../core/services/categoria.service';
 import { ForoService } from '../../core/services/foro.service';
-import { UsuarioService } from '../../core/services/usuario.service';
+import { NotificacionService } from '../../core/services/notificacion.service';
+import { Cargando } from '../../shared/cargando';
 import { TarjetaPublicacion } from '../../shared/tarjeta-publicacion';
 
 @Component({
   selector: 'app-inicio',
-  imports: [PluralPipe, RouterLink, TarjetaPublicacion],
+  imports: [Cargando, PluralPipe, RouterLink, TarjetaPublicacion],
   template: `
     <!-- HERO -->
     <section class="hero text-white">
@@ -86,6 +89,7 @@ import { TarjetaPublicacion } from '../../shared/tarjeta-publicacion';
           <h2 class="h3 fw-bold mb-0">Temas recientes</h2>
           <a routerLink="/buscar" class="small">Ver todos <i class="bi bi-arrow-right"></i></a>
         </div>
+        @if (cargando()) { <app-cargando /> }
         <div class="row g-3">
           @for (p of recientes(); track p.id) {
             <div class="col-12 col-md-6 col-xl-4">
@@ -97,18 +101,27 @@ import { TarjetaPublicacion } from '../../shared/tarjeta-publicacion';
     </section>
   `,
 })
-export class Inicio {
+export class Inicio implements OnInit {
   protected readonly auth = inject(AuthService);
   protected readonly categorias = inject(CategoriaService);
   protected readonly foro = inject(ForoService);
-  private readonly usuarios = inject(UsuarioService);
+  private readonly notificaciones = inject(NotificacionService);
+
+  protected readonly cargando = signal(true);
 
   protected readonly recientes = computed(() => this.foro.publicacionesActivas().slice(0, 6));
 
   protected readonly estadisticas = computed(() => [
-    { icono: 'bi-people', valor: this.usuarios.activos(), texto: 'Miembros' },
+    { icono: 'bi-people', valor: new Set(this.foro.publicacionesActivas().map((p) => p.idUsuario)).size, texto: 'Autores' },
     { icono: 'bi-grid', valor: this.categorias.categorias().length, texto: 'Categorías' },
     { icono: 'bi-chat-square-text', valor: this.foro.publicacionesActivas().length, texto: 'Temas' },
-    { icono: 'bi-chat-dots', valor: this.foro.comentarios().filter((c) => c.estado === 'ACTIVO').length, texto: 'Comentarios' },
+    { icono: 'bi-chat-dots', valor: this.foro.publicacionesActivas().reduce((n, p) => n + p.cantidadComentarios, 0), texto: 'Comentarios' },
   ]);
+
+  ngOnInit(): void {
+    this.foro
+      .cargarPortada()
+      .pipe(finalize(() => this.cargando.set(false)))
+      .subscribe({ error: (error) => this.notificaciones.errorApi(error) });
+  }
 }

@@ -1,11 +1,15 @@
-import { Component, computed, inject, signal } from '@angular/core';
-import { toSignal } from '@angular/core/rxjs-interop';
+import { Component, computed, inject, OnInit, signal } from '@angular/core';
+import { takeUntilDestroyed, toObservable, toSignal } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { catchError, of, switchMap, tap } from 'rxjs';
 
+import { Publicacion } from '../../core/models/modelos';
 import { AuthService } from '../../core/services/auth.service';
 import { CategoriaService } from '../../core/services/categoria.service';
-import { ForoService, OrdenPublicaciones } from '../../core/services/foro.service';
+import { ForoService, ordenar, OrdenPublicaciones } from '../../core/services/foro.service';
+import { NotificacionService } from '../../core/services/notificacion.service';
+import { Cargando } from '../../shared/cargando';
 import { TarjetaPublicacion } from '../../shared/tarjeta-publicacion';
 
 const POR_PAGINA = 6;
@@ -15,7 +19,7 @@ const POR_PAGINA = 6;
  */
 @Component({
   selector: 'app-explorar',
-  imports: [FormsModule, RouterLink, TarjetaPublicacion],
+  imports: [Cargando, FormsModule, RouterLink, TarjetaPublicacion],
   template: `
     <section class="encabezado-pagina" [style.--color-cat]="categoria()?.color">
       <div class="container py-4">
@@ -35,7 +39,7 @@ const POR_PAGINA = 6;
             <h1 class="h2 fw-bold mb-1">
               @if (categoria(); as c) { <i class="bi me-2" [class]="c.icono"></i>{{ c.nombre }} } @else { Buscar temas }
             </h1>
-            <p class="mb-0 opacity-75">{{ categoria()?.descripcion ?? 'Encuentra conversaciones por palabra clave, etiqueta o categoría' }}</p>
+            <p class="mb-0 opacity-75">{{ categoria()?.descripcion ?? 'Encuentra conversaciones por título o categoría' }}</p>
           </div>
           @if (auth.autenticado()) {
             <a class="btn btn-acento" routerLink="/temas/nuevo" [queryParams]="categoria() ? { categoria: categoria()!.id } : {}">
@@ -51,8 +55,8 @@ const POR_PAGINA = 6;
       <form class="card shadow-sm mb-4" role="search" (ngSubmit)="aplicarBusqueda()">
         <div class="card-body row g-2 align-items-end">
           <div class="col-12 col-md-5">
-            <label for="texto" class="form-label small mb-1">Palabra clave</label>
-            <input id="texto" name="texto" type="search" class="form-control" placeholder="Ej.: java, docker, series"
+            <label for="texto" class="form-label small mb-1">Título del tema</label>
+            <input id="texto" name="texto" type="search" class="form-control" placeholder="Ej.: java, videojuegos"
               maxlength="60" [(ngModel)]="texto" />
           </div>
           <div class="col-6 col-md-3">
@@ -68,7 +72,7 @@ const POR_PAGINA = 6;
             <label for="orden" class="form-label small mb-1">Ordenar por</label>
             <select id="orden" name="orden" class="form-select" [ngModel]="orden()" (ngModelChange)="orden.set($event); pagina.set(1)">
               <option value="recientes">Recientes</option>
-              <option value="populares">Más vistos</option>
+              <option value="antiguos">Más antiguos</option>
               <option value="comentados">Más comentados</option>
             </select>
           </div>
@@ -83,7 +87,9 @@ const POR_PAGINA = 6;
         @if (busqueda()) { para "<strong>{{ busqueda() }}</strong>" }
       </p>
 
-      @if (paginados().length) {
+      @if (cargando()) {
+        <app-cargando />
+      } @else if (paginados().length) {
         <div class="row g-3">
           @for (p of paginados(); track p.id) {
             <div class="col-12 col-md-6 col-xl-4">
@@ -122,12 +128,14 @@ const POR_PAGINA = 6;
     </section>
   `,
 })
-export class Explorar {
+export class Explorar implements OnInit {
   protected readonly auth = inject(AuthService);
   protected readonly categorias = inject(CategoriaService);
   private readonly foro = inject(ForoService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
+
+  private readonly notificaciones = inject(NotificacionService);
 
   private readonly params = toSignal(this.route.paramMap);
   private readonly query = toSignal(this.route.queryParamMap);
@@ -150,9 +158,9 @@ export class Explorar {
 
   protected readonly busqueda = computed(() => this.query()?.get('q') ?? '');
 
-  protected readonly resultados = computed(() =>
-    this.foro.buscar(this.busqueda(), this.idCategoria(), this.orden()),
-  );
+  private readonly encontrados = signal<Publicacion[]>([]);
+  protected readonly cargando = signal(true);
+  protected readonly resultados = computed(() => ordenar(this.encontrados(), this.orden()));
 
   protected readonly totalPaginas = computed(() => Math.max(1, Math.ceil(this.resultados().length / POR_PAGINA)));
   protected readonly paginas = computed(() => Array.from({ length: this.totalPaginas() }, (_, i) => i + 1));
@@ -163,21 +171,47 @@ export class Explorar {
 
   constructor() {
     this.texto = this.route.snapshot.queryParamMap.get('q') ?? '';
+
+    // Cada cambio de texto o categoría consulta a foro-service (se descarta la búsqueda anterior)
+    toObservable(computed(() => ({ texto: this.busqueda(), idCategoria: this.idCategoria() })))
+      .pipe(
+        tap(() => {
+          this.cargando.set(true);
+          this.pagina.set(1);
+        }),
+        switchMap(({ texto, idCategoria }) =>
+          this.foro.buscar(texto, idCategoria).pipe(
+            catchError((error) => {
+              this.notificaciones.errorApi(error);
+              return of([]);
+            }),
+          ),
+        ),
+        takeUntilDestroyed(),
+      )
+      .subscribe((lista) => {
+        this.encontrados.set(lista);
+        this.cargando.set(false);
+      });
+  }
+
+  ngOnInit(): void {
+    this.categorias.cargar().subscribe({ error: (error) => this.notificaciones.errorApi(error) });
   }
 
   protected aplicarBusqueda(): void {
     this.pagina.set(1);
     const q = this.texto.trim();
-    this.router.navigate([], { relativeTo: this.route, queryParams: { q: q || null }, queryParamsHandling: 'merge' });
+    void this.router.navigate([], { relativeTo: this.route, queryParams: { q: q || null }, queryParamsHandling: 'merge' });
   }
 
   protected cambiarCategoria(id: number | null): void {
     this.pagina.set(1);
     const q = this.texto.trim() || null;
     if (id === null) {
-      this.router.navigate(['/buscar'], { queryParams: { q } });
+      void this.router.navigate(['/buscar'], { queryParams: { q } });
     } else {
-      this.router.navigate(['/categorias', id], { queryParams: { q } });
+      void this.router.navigate(['/categorias', id], { queryParams: { q } });
     }
   }
 }

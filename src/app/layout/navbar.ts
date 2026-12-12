@@ -107,13 +107,13 @@ export class Navbar {
   protected buscar(): void {
     const q = this.texto.trim();
     this.cerrarMenu();
-    this.router.navigate(['/buscar'], { queryParams: q ? { q } : {} });
+    void this.router.navigate(['/buscar'], { queryParams: q ? { q } : {} });
   }
 
   protected salir(): void {
     this.auth.logout();
     this.cerrarMenu();
     this.notificaciones.info('Cerraste sesión correctamente. ¡Hasta pronto!', 'Sesión cerrada');
-    this.router.navigate(['/']);
+    void this.router.navigate(['/']);
   }
 }

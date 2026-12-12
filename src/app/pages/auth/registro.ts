@@ -1,7 +1,8 @@
 import { Component, inject, signal } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
-import { AbstractControl, FormBuilder, ReactiveFormsModule, ValidationErrors, Validators } from '@angular/forms';
+import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
+import { finalize, switchMap } from 'rxjs';
 
 import { AuthService } from '../../core/services/auth.service';
 import { NotificacionService } from '../../core/services/notificacion.service';
@@ -50,18 +51,12 @@ import { RequisitosPassword } from '../../shared/requisitos-password';
                     <app-error-campo [control]="form.controls.email" etiqueta="El correo" />
                   </div>
 
-                  <div class="col-12 col-md-6">
+                  <div class="col-12">
                     <label for="fechaNacimiento" class="form-label">Fecha de nacimiento</label>
                     <input id="fechaNacimiento" type="date" class="form-control" formControlName="fechaNacimiento"
                       required [attr.max]="hoy" [class.is-invalid]="invalido('fechaNacimiento')" />
+                    <div class="form-text">Solo se usa para comprobar la edad mínima (13 años); no se guarda.</div>
                     <app-error-campo [control]="form.controls.fechaNacimiento" etiqueta="La fecha de nacimiento" />
-                  </div>
-
-                  <div class="col-12 col-md-6">
-                    <label for="ciudad" class="form-label">Ciudad <span class="text-body-secondary">(opcional)</span></label>
-                    <input id="ciudad" class="form-control" formControlName="ciudad" maxlength="60"
-                      placeholder="Ej.: Santiago" [class.is-invalid]="invalido('ciudad')" />
-                    <app-error-campo [control]="form.controls.ciudad" etiqueta="La ciudad" />
                   </div>
 
                   <div class="col-12 col-md-6">
@@ -136,9 +131,8 @@ export class Registro {
   protected readonly form = this.fb.nonNullable.group(
     {
       nombre: ['', [Validators.required, Validators.minLength(3), Validators.maxLength(100), sinSoloEspacios(), nombrePersona()]],
-      email: ['', [Validators.required, Validators.email, correoValido(), Validators.maxLength(150), this.emailDisponible()]],
+      email: ['', [Validators.required, Validators.email, correoValido(), Validators.maxLength(150)]],
       fechaNacimiento: ['', [Validators.required, edadMinima(13)]],
-      ciudad: ['', [Validators.maxLength(60), nombrePersona()]],
       password: ['', [Validators.required, passwordSegura()]],
       confirmacion: ['', [Validators.required]],
       terminos: [false, [Validators.requiredTrue]],
@@ -162,22 +156,25 @@ export class Registro {
     this.enviando.set(true);
     const datos = this.form.getRawValue();
 
-    const usuario = this.usuarios.registrar({
-      nombre: datos.nombre,
-      email: datos.email,
-      password: datos.password,
-      fechaNacimiento: datos.fechaNacimiento,
-      ciudad: datos.ciudad.trim() || undefined,
-    });
-
-    this.auth.login(usuario.email, datos.password);
-    this.notificaciones.exito('Tu cuenta fue creada con el rol Usuario.', '¡Bienvenido a Ágora!');
-    this.router.navigate(['/']);
-  }
-
-  // Validador: el correo no debe existir en la colección de usuarios
-  private emailDisponible() {
-    return (control: AbstractControl): ValidationErrors | null =>
-      control.value && this.usuarios.existeEmail(control.value) ? { emailDuplicado: true } : null;
+    this.usuarios
+      .registrar({ nombre: datos.nombre, email: datos.email, password: datos.password })
+      .pipe(
+        switchMap((usuario) => this.auth.login(usuario.email, datos.password)),
+        finalize(() => this.enviando.set(false)),
+      )
+      .subscribe({
+        next: () => {
+          this.notificaciones.exito('Tu cuenta fue creada con el rol Usuario.', '¡Bienvenido a Ágora!');
+          void this.router.navigate(['/']);
+        },
+        error: (error) => {
+          if (error.status === 409) {
+            this.form.controls.email.setErrors({ emailDuplicado: true });
+            this.form.controls.email.markAsTouched();
+          } else {
+            this.notificaciones.errorApi(error);
+          }
+        },
+      });
   }
 }

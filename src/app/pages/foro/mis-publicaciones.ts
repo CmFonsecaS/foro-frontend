@@ -1,17 +1,18 @@
 import { DatePipe } from '@angular/common';
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, inject, OnInit, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
+import { finalize } from 'rxjs';
 
-import { AuthService } from '../../core/services/auth.service';
 import { ForoService } from '../../core/services/foro.service';
 import { NotificacionService } from '../../core/services/notificacion.service';
+import { Cargando } from '../../shared/cargando';
 import { ConfirmacionService } from '../../shared/confirmacion.service';
 
 type Pestana = 'temas' | 'comentarios';
 
 @Component({
   selector: 'app-mis-publicaciones',
-  imports: [RouterLink, DatePipe],
+  imports: [Cargando, RouterLink, DatePipe],
   template: `
     <section class="container py-4 py-md-5">
       <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
@@ -35,7 +36,9 @@ type Pestana = 'temas' | 'comentarios';
         </li>
       </ul>
 
-      @if (pestana() === 'temas') {
+      @if (cargando()) {
+        <app-cargando />
+      } @else if (pestana() === 'temas') {
         @if (temas().length) {
           <div class="list-group shadow-sm">
             @for (p of temas(); track p.id) {
@@ -44,10 +47,10 @@ type Pestana = 'temas' | 'comentarios';
                   <div class="col-12 col-md-7">
                     <a class="fw-semibold" [routerLink]="['/temas', p.id]">{{ p.titulo }}</a>
                     <div class="small text-body-secondary">
-                      {{ p.categoria }} · {{ p.fechaCreacion | date: 'd MMM y' }} · {{ p.vistas }} vistas · {{ p.cantidadComentarios }} comentarios
+                      {{ p.categoria }} · {{ p.fechaCreacion | date: 'd MMM y' }} · {{ p.cantidadComentarios }} comentarios
                     </div>
                     @if (p.estado === 'BANEADO') {
-                      <div class="small text-danger"><i class="bi bi-slash-circle me-1"></i>Baneado: {{ p.motivoBaneo }}</div>
+                      <div class="small text-danger"><i class="bi bi-slash-circle me-1"></i>Retirado por incumplir las normas del foro</div>
                     }
                   </div>
                   <div class="col-6 col-md-2">
@@ -77,7 +80,7 @@ type Pestana = 'temas' | 'comentarios';
               <div class="flex-grow-1" style="min-width: 0">
                 <div class="small text-body-secondary">En <a [routerLink]="['/temas', c.idPublicacion]">{{ c.tituloPublicacion }}</a> · {{ c.fechaCreacion | date: 'd MMM y' }}</div>
                 <p class="mb-0 text-break">{{ c.contenido }}</p>
-                @if (c.estado === 'BANEADO') { <span class="badge text-bg-danger">Baneado: {{ c.motivoBaneo }}</span> }
+                @if (c.estado === 'BANEADO') { <span class="badge text-bg-danger">Baneado</span> }
               </div>
               <button class="btn btn-sm btn-outline-danger" type="button" aria-label="Eliminar comentario" (click)="eliminarComentario(c.id)"><i class="bi bi-trash"></i></button>
             </div>
@@ -89,43 +92,48 @@ type Pestana = 'temas' | 'comentarios';
     </section>
   `,
 })
-export class MisPublicaciones {
-  private readonly auth = inject(AuthService);
+export class MisPublicaciones implements OnInit {
   private readonly foro = inject(ForoService);
   private readonly confirmacion = inject(ConfirmacionService);
   private readonly notificaciones = inject(NotificacionService);
 
   protected readonly pestana = signal<Pestana>('temas');
+  protected readonly cargando = signal(true);
+  protected readonly temas = this.foro.misPublicaciones;
+  protected readonly comentarios = this.foro.misComentarios;
 
-  protected readonly temas = computed(() => this.foro.publicacionesDe(this.auth.usuarioActual()?.id ?? 0));
-  protected readonly comentarios = computed(() =>
+  ngOnInit(): void {
     this.foro
-      .comentarios()
-      .filter((c) => c.idUsuario === this.auth.usuarioActual()?.id)
-      .sort((a, b) => b.fechaCreacion.localeCompare(a.fechaCreacion)),
-  );
+      .cargarMiContenido()
+      .pipe(finalize(() => this.cargando.set(false)))
+      .subscribe({ error: (error) => this.notificaciones.errorApi(error) });
+  }
 
   protected async eliminarTema(id: number, titulo: string): Promise<void> {
-    const r = await this.confirmacion.confirmar({
+    const aceptado = await this.confirmacion.confirmar({
       titulo: 'Eliminar tema',
       mensaje: `¿Eliminar "${titulo}" y sus comentarios?`,
       textoAceptar: 'Eliminar',
     });
-    if (r.aceptado) {
-      this.foro.eliminarPublicacion(id);
-      this.notificaciones.exito('El tema fue eliminado.');
+    if (aceptado) {
+      this.foro.eliminarPublicacion(id).subscribe({
+        next: () => this.notificaciones.exito('El tema fue eliminado.'),
+        error: (error) => this.notificaciones.errorApi(error),
+      });
     }
   }
 
   protected async eliminarComentario(id: number): Promise<void> {
-    const r = await this.confirmacion.confirmar({
+    const aceptado = await this.confirmacion.confirmar({
       titulo: 'Eliminar comentario',
       mensaje: '¿Seguro que deseas eliminar este comentario?',
       textoAceptar: 'Eliminar',
     });
-    if (r.aceptado) {
-      this.foro.eliminarComentario(id);
-      this.notificaciones.exito('Comentario eliminado.');
+    if (aceptado) {
+      this.foro.eliminarComentario(id).subscribe({
+        next: () => this.notificaciones.exito('Comentario eliminado.'),
+        error: (error) => this.notificaciones.errorApi(error),
+      });
     }
   }
 }

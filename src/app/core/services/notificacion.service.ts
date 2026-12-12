@@ -1,4 +1,7 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { Injectable, signal } from '@angular/core';
+
+import { mensajeDeError } from '../api/errores';
 
 export type TipoNotificacion = 'success' | 'danger' | 'warning' | 'info';
 
@@ -23,6 +26,13 @@ export class NotificacionService {
 
   error(mensaje: string, titulo = 'Error'): void {
     this.mostrar('danger', titulo, mensaje);
+  }
+
+  /** Muestra el error de una solicitud HTTP. El 401 ya lo informa el interceptor. */
+  errorApi(error: unknown): void {
+    if (!(error instanceof HttpErrorResponse && error.status === 401)) {
+      this.error(mensajeDeError(error));
+    }
   }
 
   aviso(mensaje: string, titulo = 'Atención'): void {

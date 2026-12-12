@@ -47,8 +47,6 @@ function traducir(errores: Record<string, any>, etiqueta: string): string {
   if (errores['fechaInvalida']) return 'Ingresa una fecha válida y no futura.';
   if (errores['emailDuplicado']) return 'Este correo ya está registrado.';
   if (errores['nombreDuplicado']) return 'Ya existe un registro con este nombre.';
-  if (errores['demasiadasEtiquetas']) return 'Máximo 5 etiquetas.';
-  if (errores['etiquetaInvalida']) return 'Cada etiqueta debe tener de 2 a 20 letras, números o guiones.';
   if (errores['requiredTrue']) return 'Debes aceptar para continuar.';
   if (errores['incorrecta']) return 'La contraseña actual no es correcta.';
   if (errores['pattern']) return 'El formato no es válido.';

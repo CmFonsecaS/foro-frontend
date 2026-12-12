@@ -1,13 +1,17 @@
-import { Component, inject } from '@angular/core';
+import { Component, inject, OnInit, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 
+import { finalize } from 'rxjs';
+
+import { NotificacionService } from '../../core/services/notificacion.service';
+import { Cargando } from '../../shared/cargando';
 import { PluralPipe } from '../../shared/plural.pipe';
 import { CategoriaService } from '../../core/services/categoria.service';
 import { ForoService } from '../../core/services/foro.service';
 
 @Component({
   selector: 'app-categorias',
-  imports: [PluralPipe, RouterLink],
+  imports: [Cargando, PluralPipe, RouterLink],
   template: `
     <section class="encabezado-pagina">
       <div class="container py-4">
@@ -17,6 +21,7 @@ import { ForoService } from '../../core/services/foro.service';
     </section>
 
     <section class="container py-4 py-md-5">
+      @if (cargando()) { <app-cargando /> }
       <div class="row g-4">
         @for (c of categorias.categorias(); track c.id) {
           <div class="col-12 col-md-6 col-lg-4">
@@ -40,7 +45,17 @@ import { ForoService } from '../../core/services/foro.service';
     </section>
   `,
 })
-export class Categorias {
+export class Categorias implements OnInit {
   protected readonly categorias = inject(CategoriaService);
   protected readonly foro = inject(ForoService);
+  private readonly notificaciones = inject(NotificacionService);
+
+  protected readonly cargando = signal(true);
+
+  ngOnInit(): void {
+    this.foro
+      .cargarPortada()
+      .pipe(finalize(() => this.cargando.set(false)))
+      .subscribe({ error: (error) => this.notificaciones.errorApi(error) });
+  }
 }

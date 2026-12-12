@@ -78,21 +78,3 @@ export function edadMinima(anios: number): ValidatorFn {
     return nacimiento > limite ? { edadMinima: { requerida: anios } } : null;
   };
 }
-
-/** Etiquetas separadas por comas: máximo 5, cada una de 2 a 20 caracteres alfanuméricos. */
-export function etiquetasValidas(): ValidatorFn {
-  return (control: AbstractControl): ValidationErrors | null => {
-    const etiquetas = convertirEtiquetas(control.value ?? '');
-    if (etiquetas.length > 5) {
-      return { demasiadasEtiquetas: true };
-    }
-    return etiquetas.some((e) => !/^[\p{L}\d-]{2,20}$/u.test(e)) ? { etiquetaInvalida: true } : null;
-  };
-}
-
-export function convertirEtiquetas(texto: string): string[] {
-  return texto
-    .split(',')
-    .map((e) => e.trim().toLowerCase())
-    .filter((e) => e.length > 0);
-}

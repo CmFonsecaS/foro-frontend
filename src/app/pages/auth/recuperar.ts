@@ -2,6 +2,7 @@ import { Component, inject, signal } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
+import { finalize } from 'rxjs';
 
 import { AuthService } from '../../core/services/auth.service';
 import { NotificacionService } from '../../core/services/notificacion.service';
@@ -10,7 +11,7 @@ import { ErrorCampo } from '../../shared/error-campo';
 import { RequisitosPassword } from '../../shared/requisitos-password';
 
 /**
- * Recuperar contraseña en 3 pasos (simulado sin servidor de correo):
+ * Recuperar contraseña en 3 pasos (usuarios-service genera y valida el código):
  * 1. Ingresar el correo  2. Ingresar el código de 6 dígitos  3. Definir una nueva contraseña
  */
 @Component({
@@ -45,14 +46,16 @@ import { RequisitosPassword } from '../../shared/requisitos-password';
                       placeholder="nombre@dominio.cl"
                       [class.is-invalid]="formCorreo.controls.email.invalid && formCorreo.controls.email.touched" />
                     <app-error-campo [control]="formCorreo.controls.email" etiqueta="El correo" />
-                    <button type="submit" class="btn btn-primario w-100 mt-4"><i class="bi bi-send me-1"></i>Enviar código</button>
+                    <button type="submit" class="btn btn-primario w-100 mt-4" [disabled]="enviando()"><i class="bi bi-send me-1"></i>Enviar código</button>
                   </form>
                 }
                 @case (2) {
                   <div class="alert alert-info small">
                     <i class="bi bi-envelope-open me-1"></i>
-                    Enviamos un código de 6 dígitos a <strong>{{ email() }}</strong>.
-                    <br /><span class="text-body-secondary">Simulación: tu código es <strong class="font-monospace">{{ codigoSimulado() }}</strong></span>
+                    Si <strong>{{ email() }}</strong> está registrado, recibirás un código de 6 dígitos válido por 10 minutos.
+                    @if (codigoSimulado(); as codigo) {
+                      <br /><span class="text-body-secondary">Correo simulado: tu código es <strong class="font-monospace">{{ codigo }}</strong></span>
+                    }
                   </div>
                   <form [formGroup]="formCodigo" (ngSubmit)="validarCodigo()" novalidate>
                     <label for="codigo" class="form-label">Código de verificación</label>
@@ -63,7 +66,7 @@ import { RequisitosPassword } from '../../shared/requisitos-password';
                     <app-error-campo [control]="formCodigo.controls.codigo" etiqueta="El código" />
                     <div class="d-flex gap-2 mt-4">
                       <button type="button" class="btn btn-outline-secondary" (click)="paso.set(1)">Volver</button>
-                      <button type="submit" class="btn btn-primario flex-grow-1">Verificar código</button>
+                      <button type="submit" class="btn btn-primario flex-grow-1">Continuar</button>
                     </div>
                   </form>
                 }
@@ -87,7 +90,7 @@ import { RequisitosPassword } from '../../shared/requisitos-password';
                         <div class="invalid-feedback d-block">Las contraseñas no coinciden.</div>
                       }
                     </div>
-                    <button type="submit" class="btn btn-primario w-100"><i class="bi bi-check2-circle me-1"></i>Guardar nueva contraseña</button>
+                    <button type="submit" class="btn btn-primario w-100" [disabled]="enviando()"><i class="bi bi-check2-circle me-1"></i>Guardar nueva contraseña</button>
                   </form>
                 }
               }
@@ -108,7 +111,8 @@ export class Recuperar {
 
   protected readonly paso = signal(1);
   protected readonly email = signal('');
-  protected readonly codigoSimulado = signal('');
+  protected readonly codigoSimulado = signal<string | null>(null);
+  protected readonly enviando = signal(false);
 
   protected readonly formCorreo = this.fb.nonNullable.group({
     email: ['', [Validators.required, Validators.email, correoValido(), Validators.maxLength(150)]],
@@ -134,25 +138,24 @@ export class Recuperar {
       return;
     }
     const email = this.formCorreo.getRawValue().email.trim().toLowerCase();
-    const codigo = this.auth.solicitarCodigo(email);
-    if (!codigo) {
-      this.notificaciones.error('No existe una cuenta asociada a ese correo.');
-      return;
-    }
-    this.email.set(email);
-    this.codigoSimulado.set(codigo);
-    this.formCodigo.reset();
-    this.paso.set(2);
-    this.notificaciones.info('Revisa tu bandeja de entrada (simulación).', 'Código enviado');
+    this.enviando.set(true);
+    this.auth
+      .solicitarCodigo(email)
+      .pipe(finalize(() => this.enviando.set(false)))
+      .subscribe({
+        next: (codigo) => {
+          this.email.set(email);
+          this.codigoSimulado.set(codigo);
+          this.formCodigo.reset();
+          this.paso.set(2);
+        },
+        error: (error) => this.notificaciones.errorApi(error),
+      });
   }
 
   protected validarCodigo(): void {
     if (this.formCodigo.invalid) {
       this.formCodigo.markAllAsTouched();
-      return;
-    }
-    if (this.formCodigo.getRawValue().codigo !== this.codigoSimulado()) {
-      this.notificaciones.error('El código ingresado no es correcto.');
       return;
     }
     this.paso.set(3);
@@ -163,17 +166,23 @@ export class Recuperar {
       this.formPassword.markAllAsTouched();
       return;
     }
-    const resultado = this.auth.restablecerPassword(
-      this.email(),
-      this.formCodigo.getRawValue().codigo,
-      this.formPassword.getRawValue().password,
-    );
-    if (resultado !== 'ok') {
-      this.notificaciones.error(resultado === 'expirado' ? 'El código expiró, solicita uno nuevo.' : 'Código no válido.');
-      this.paso.set(1);
-      return;
-    }
-    this.notificaciones.exito('Ya puedes iniciar sesión con tu nueva contraseña.', 'Contraseña actualizada');
-    this.router.navigate(['/login']);
+    this.enviando.set(true);
+    this.auth
+      .restablecerPassword(this.email(), this.formCodigo.getRawValue().codigo, this.formPassword.getRawValue().password)
+      .pipe(finalize(() => this.enviando.set(false)))
+      .subscribe({
+        next: () => {
+          this.notificaciones.exito('Ya puedes iniciar sesión con tu nueva contraseña.', 'Contraseña actualizada');
+          void this.router.navigate(['/login']);
+        },
+        error: (error) => {
+          if (error.status === 400) {
+            this.notificaciones.error('El código no es válido o expiró. Revísalo o solicita uno nuevo.');
+            this.paso.set(2);
+          } else {
+            this.notificaciones.errorApi(error);
+          }
+        },
+      });
   }
 }
