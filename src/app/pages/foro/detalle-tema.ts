@@ -1,9 +1,12 @@
 import { DatePipe } from '@angular/common';
-import { Component, computed, inject, input, OnInit } from '@angular/core';
-import { toSignal } from '@angular/core/rxjs-interop';
+import { Component, computed, inject, input, OnInit, signal } from '@angular/core';
+import { takeUntilDestroyed, toObservable, toSignal } from '@angular/core/rxjs-interop';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
+import { catchError, finalize, Observable, of, switchMap } from 'rxjs';
 
+import { DetallePublicacion } from '../../core/models/modelos';
+import { Cargando } from '../../shared/cargando';
 import { PluralPipe } from '../../shared/plural.pipe';
 import { AuthService } from '../../core/services/auth.service';
 import { ForoService } from '../../core/services/foro.service';
@@ -14,17 +17,9 @@ import { ErrorCampo } from '../../shared/error-campo';
 
 @Component({
   selector: 'app-detalle-tema',
-  imports: [PluralPipe, RouterLink, DatePipe, ReactiveFormsModule, ErrorCampo],
+  imports: [Cargando, PluralPipe, RouterLink, DatePipe, ReactiveFormsModule, ErrorCampo],
   template: `
     @if (publicacion(); as p) {
-      @if (p.estado === 'BANEADO' && !auth.puedeModerar() && !esAutor()) {
-        <section class="container py-5 text-center">
-          <i class="bi bi-slash-circle display-4 text-danger"></i>
-          <h1 class="h3 mt-3">Este tema no está disponible</h1>
-          <p class="text-body-secondary">Fue retirado por incumplir las normas del foro.</p>
-          <a routerLink="/" class="btn btn-primario">Volver al inicio</a>
-        </section>
-      } @else {
         <section class="container py-4">
           <nav aria-label="breadcrumb">
             <ol class="breadcrumb">
@@ -37,7 +32,7 @@ import { ErrorCampo } from '../../shared/error-campo';
           <div class="row g-4">
             <div class="col-12 col-lg-8">
               @if (p.estado === 'BANEADO') {
-                <div class="alert alert-danger"><i class="bi bi-slash-circle me-1"></i><strong>Tema baneado.</strong> Motivo: {{ p.motivoBaneo ?? 'Incumple las normas' }}</div>
+                <div class="alert alert-danger"><i class="bi bi-slash-circle me-1"></i><strong>Tema baneado.</strong> Incumple las normas del foro y no es visible para la comunidad.</div>
               }
 
               <article class="card shadow-sm mb-4" [style.--color-cat]="p.colorCategoria">
@@ -49,15 +44,8 @@ import { ErrorCampo } from '../../shared/error-campo';
                     <span class="avatar avatar-sm">{{ p.autor.charAt(0) }}</span>
                     <strong class="text-body">{{ p.autor }}</strong>
                     <span>· {{ p.fechaCreacion | date: 'd MMM y, HH:mm' }}</span>
-                    @if (p.fechaEdicion) { <span>· editado</span> }
-                    <span class="ms-auto"><i class="bi bi-eye me-1"></i>{{ p.vistas }} vistas</span>
                   </div>
                   <p class="contenido-tema">{{ p.contenido }}</p>
-                  <div class="d-flex flex-wrap gap-1">
-                    @for (e of p.etiquetas; track e) {
-                      <a class="badge text-bg-light border text-decoration-none" routerLink="/buscar" [queryParams]="{ q: e }">#{{ e }}</a>
-                    }
-                  </div>
                 </div>
                 @if (esAutor() || auth.puedeModerar()) {
                   <div class="card-footer bg-transparent d-flex flex-wrap gap-2 justify-content-end">
@@ -88,13 +76,13 @@ import { ErrorCampo } from '../../shared/error-campo';
                       <span class="avatar avatar-sm">{{ c.autor.charAt(0) }}</span>
                       <strong>{{ c.autor }}</strong>
                       <span class="text-body-secondary">· {{ c.fechaCreacion | date: 'd MMM y, HH:mm' }}</span>
-                      @if (c.estado === 'BANEADO') { <span class="badge text-bg-danger">Baneado: {{ c.motivoBaneo }}</span> }
+                      @if (c.estado === 'BANEADO') { <span class="badge text-bg-danger">Baneado</span> }
                       <div class="ms-auto d-flex gap-1">
                         @if (auth.puedeModerar()) {
                           @if (c.estado === 'ACTIVO') {
                             <button class="btn btn-sm btn-link text-warning p-0" type="button" title="Banear comentario" aria-label="Banear comentario" (click)="banearComentario(c.id)"><i class="bi bi-slash-circle"></i></button>
                           } @else {
-                            <button class="btn btn-sm btn-link text-success p-0" type="button" title="Reactivar comentario" aria-label="Reactivar comentario" (click)="foro.moderarComentario(c.id, 'ACTIVO')"><i class="bi bi-arrow-counterclockwise"></i></button>
+                            <button class="btn btn-sm btn-link text-success p-0" type="button" title="Reactivar comentario" aria-label="Reactivar comentario" (click)="reactivarComentario(c.id)"><i class="bi bi-arrow-counterclockwise"></i></button>
                           }
                         }
                         @if (c.idUsuario === auth.usuarioActual()?.id || auth.esAdmin()) {
@@ -123,7 +111,7 @@ import { ErrorCampo } from '../../shared/error-campo';
                         <small class="text-body-secondary ms-auto">{{ largo() }}/1000</small>
                       </div>
                       <div class="text-end mt-2">
-                        <button class="btn btn-primario" type="submit"><i class="bi bi-send me-1"></i>Comentar</button>
+                        <button class="btn btn-primario" type="submit" [disabled]="enviando()"><i class="bi bi-send me-1"></i>Comentar</button>
                       </div>
                     </div>
                   </form>
@@ -145,7 +133,7 @@ import { ErrorCampo } from '../../shared/error-campo';
                     <span class="avatar">{{ p.autor.charAt(0) }}</span>
                     <div>
                       <div class="fw-semibold">{{ p.autor }}</div>
-                      <div class="small text-body-secondary">{{ foro.publicacionesDe(p.idUsuario).length | plural: 'tema publicado' : 'temas publicados' }}</div>
+                      <div class="small text-body-secondary">{{ temasDelAutor() | plural: 'tema publicado' : 'temas publicados' }}</div>
                     </div>
                   </div>
                 </div>
@@ -165,10 +153,12 @@ import { ErrorCampo } from '../../shared/error-campo';
             </aside>
           </div>
         </section>
-      }
+    } @else if (cargando()) {
+      <app-cargando />
     } @else {
       <section class="container py-5 text-center">
-        <h1 class="h3">Tema no encontrado</h1>
+        <h1 class="h3">Tema no disponible</h1>
+        <p class="text-body-secondary">No existe o fue retirado por incumplir las normas del foro.</p>
         <a routerLink="/buscar" class="btn btn-primario mt-2">Buscar temas</a>
       </section>
     }
@@ -179,24 +169,33 @@ export class DetalleTema implements OnInit {
   readonly id = input.required<string>();
 
   protected readonly auth = inject(AuthService);
-  protected readonly foro = inject(ForoService);
+  private readonly foro = inject(ForoService);
   private readonly fb = inject(FormBuilder);
   private readonly router = inject(Router);
   private readonly notificaciones = inject(NotificacionService);
   private readonly confirmacion = inject(ConfirmacionService);
 
-  protected readonly publicacion = computed(() => this.foro.obtener(Number(this.id())));
-  protected readonly esAutor = computed(() => this.publicacion()?.idUsuario === this.auth.usuarioActual()?.id);
+  private readonly recarga = signal(0);
+  private readonly detalle = signal<DetallePublicacion | null>(null);
+  protected readonly cargando = signal(true);
+  protected readonly enviando = signal(false);
 
-  protected readonly comentarios = computed(() => {
-    const p = this.publicacion();
-    return p ? this.foro.comentariosDe(p.id, this.auth.puedeModerar()) : [];
+  protected readonly publicacion = computed(() => this.detalle()?.publicacion);
+  protected readonly comentarios = computed(() => this.detalle()?.comentarios ?? []);
+  protected readonly esAutor = computed(() => {
+    const usuario = this.auth.usuarioActual();
+    return usuario !== null && this.publicacion()?.idUsuario === usuario.id;
   });
 
-  protected readonly relacionados = computed(() => {
-    const p = this.publicacion();
-    return p ? this.foro.buscar('', p.idCategoria).filter((r) => r.id !== p.id).slice(0, 5) : [];
-  });
+  protected readonly temasDelAutor = computed(
+    () => this.foro.publicacionesActivas().filter((p) => p.idUsuario === this.publicacion()?.idUsuario).length,
+  );
+  protected readonly relacionados = computed(() =>
+    this.foro
+      .publicacionesActivas()
+      .filter((r) => r.idCategoria === this.publicacion()?.idCategoria && r.id !== this.publicacion()?.id)
+      .slice(0, 5),
+  );
 
   protected readonly form = this.fb.nonNullable.group({
     contenido: ['', [Validators.required, Validators.minLength(2), Validators.maxLength(1000), sinSoloEspacios()]],
@@ -204,86 +203,129 @@ export class DetalleTema implements OnInit {
   private readonly texto = toSignal(this.form.controls.contenido.valueChanges, { initialValue: '' });
   protected readonly largo = computed(() => this.texto().length);
 
+  constructor() {
+    // Vuelve a consultar el tema cuando cambia la ruta o tras una acción sobre él
+    toObservable(computed(() => ({ id: Number(this.id()), vez: this.recarga() })))
+      .pipe(
+        switchMap(({ id }) =>
+          this.foro.verTema(id).pipe(
+            catchError((error) => {
+              this.notificaciones.errorApi(error);
+              return of(null);
+            }),
+          ),
+        ),
+        takeUntilDestroyed(),
+      )
+      .subscribe((detalle) => {
+        this.detalle.set(detalle);
+        this.cargando.set(false);
+      });
+  }
+
   ngOnInit(): void {
-    this.foro.registrarVista(Number(this.id()));
+    this.foro.cargarPortada().subscribe({ error: (error) => this.notificaciones.errorApi(error) });
   }
 
   protected comentar(): void {
     const p = this.publicacion();
-    const u = this.auth.usuarioActual();
-    if (!p || !u) {
-      return;
-    }
+    if (!p) return;
     if (this.form.invalid) {
       this.form.markAllAsTouched();
       return;
     }
-    this.foro.comentar(p.id, this.form.getRawValue().contenido, u.id);
-    this.form.reset();
-    this.notificaciones.exito('Tu comentario fue publicado.');
+    this.enviando.set(true);
+    this.foro
+      .comentar(p.id, this.form.getRawValue().contenido)
+      .pipe(finalize(() => this.enviando.set(false)))
+      .subscribe({
+        next: () => {
+          this.form.reset();
+          this.recargar();
+          this.notificaciones.exito('Tu comentario fue publicado.');
+        },
+        error: (error) => this.notificaciones.errorApi(error),
+      });
   }
 
   protected async eliminarTema(): Promise<void> {
     const p = this.publicacion();
     if (!p) return;
-    const r = await this.confirmacion.confirmar({
+    const aceptado = await this.confirmacion.confirmar({
       titulo: 'Eliminar tema',
       mensaje: `¿Eliminar "${p.titulo}" y todos sus comentarios? Esta acción no se puede deshacer.`,
       textoAceptar: 'Eliminar',
     });
-    if (r.aceptado) {
-      this.foro.eliminarPublicacion(p.id);
-      this.notificaciones.exito('El tema fue eliminado.');
-      this.router.navigate(['/mis-publicaciones']);
+    if (aceptado) {
+      this.foro.eliminarPublicacion(p.id).subscribe({
+        next: () => {
+          this.notificaciones.exito('El tema fue eliminado.');
+          void this.router.navigate([this.esAutor() ? '/mis-publicaciones' : '/']);
+        },
+        error: (error) => this.notificaciones.errorApi(error),
+      });
     }
   }
 
   protected async banearTema(): Promise<void> {
     const p = this.publicacion();
     if (!p) return;
-    const r = await this.confirmacion.confirmar({
+    const aceptado = await this.confirmacion.confirmar({
       titulo: 'Banear tema',
       mensaje: `El tema "${p.titulo}" dejará de ser visible para la comunidad.`,
       textoAceptar: 'Banear',
       claseAceptar: 'btn-warning',
-      pedirMotivo: true,
     });
-    if (r.aceptado) {
-      this.foro.moderarPublicacion(p.id, 'BANEADO', r.motivo);
-      this.notificaciones.aviso('El tema fue baneado.', 'Moderación');
+    if (aceptado) {
+      this.ejecutar(this.foro.moderarPublicacion(p.id, 'BANEADO'), 'El tema fue baneado.');
     }
   }
 
   protected reactivarTema(): void {
     const p = this.publicacion();
     if (!p) return;
-    this.foro.moderarPublicacion(p.id, 'ACTIVO');
-    this.notificaciones.exito('El tema vuelve a estar visible.', 'Moderación');
+    this.ejecutar(this.foro.moderarPublicacion(p.id, 'ACTIVO'), 'El tema vuelve a estar visible.');
   }
 
   protected async banearComentario(id: number): Promise<void> {
-    const r = await this.confirmacion.confirmar({
+    const aceptado = await this.confirmacion.confirmar({
       titulo: 'Banear comentario',
       mensaje: 'El comentario dejará de mostrarse a la comunidad.',
       textoAceptar: 'Banear',
       claseAceptar: 'btn-warning',
-      pedirMotivo: true,
     });
-    if (r.aceptado) {
-      this.foro.moderarComentario(id, 'BANEADO', r.motivo);
-      this.notificaciones.aviso('El comentario fue baneado.', 'Moderación');
+    if (aceptado) {
+      this.ejecutar(this.foro.moderarComentario(id, 'BANEADO'), 'El comentario fue baneado.');
     }
   }
 
+  protected reactivarComentario(id: number): void {
+    this.ejecutar(this.foro.moderarComentario(id, 'ACTIVO'), 'El comentario vuelve a estar visible.');
+  }
+
   protected async eliminarComentario(id: number): Promise<void> {
-    const r = await this.confirmacion.confirmar({
+    const aceptado = await this.confirmacion.confirmar({
       titulo: 'Eliminar comentario',
       mensaje: '¿Seguro que deseas eliminar este comentario?',
       textoAceptar: 'Eliminar',
     });
-    if (r.aceptado) {
-      this.foro.eliminarComentario(id);
-      this.notificaciones.exito('Comentario eliminado.');
+    if (aceptado) {
+      this.ejecutar(this.foro.eliminarComentario(id), 'Comentario eliminado.');
     }
+  }
+
+  /** Ejecuta una acción, informa el resultado y actualiza el tema. */
+  private ejecutar(accion: Observable<unknown>, mensaje: string): void {
+    accion.subscribe({
+      next: () => {
+        this.notificaciones.exito(mensaje);
+        this.recargar();
+      },
+      error: (error) => this.notificaciones.errorApi(error),
+    });
+  }
+
+  private recargar(): void {
+    this.recarga.update((vez) => vez + 1);
   }
 }

@@ -1,13 +1,14 @@
+import { Location } from '@angular/common';
 import { Component, computed, inject, input, OnInit, signal } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { finalize } from 'rxjs';
 
-import { AuthService } from '../../core/services/auth.service';
 import { CategoriaService } from '../../core/services/categoria.service';
 import { ForoService } from '../../core/services/foro.service';
 import { NotificacionService } from '../../core/services/notificacion.service';
-import { convertirEtiquetas, etiquetasValidas, sinSoloEspacios } from '../../core/validators/validadores';
+import { sinSoloEspacios } from '../../core/validators/validadores';
 import { ErrorCampo } from '../../shared/error-campo';
 
 /**
@@ -54,17 +55,11 @@ import { ErrorCampo } from '../../shared/error-campo';
                     <small class="text-body-secondary ms-auto">{{ largo() }}/4000</small>
                   </div>
                 </div>
-                <div class="col-12">
-                  <label for="etiquetas" class="form-label">Etiquetas <span class="text-body-secondary">(opcional, separadas por coma)</span></label>
-                  <input id="etiquetas" class="form-control" formControlName="etiquetas" maxlength="120" placeholder="java, spring-boot, docker"
-                    [class.is-invalid]="form.controls.etiquetas.invalid && form.controls.etiquetas.touched" />
-                  <app-error-campo [control]="form.controls.etiquetas" etiqueta="Las etiquetas" />
-                </div>
               </div>
             </div>
             <div class="card-footer bg-transparent d-flex flex-wrap gap-2 justify-content-end">
               <button type="button" class="btn btn-outline-secondary" (click)="cancelar()">Cancelar</button>
-              <button type="submit" class="btn btn-primario"><i class="bi me-1" [class]="edicion() ? 'bi-save' : 'bi-send'"></i>{{ edicion() ? 'Guardar cambios' : 'Publicar tema' }}</button>
+              <button type="submit" class="btn btn-primario" [disabled]="enviando()"><i class="bi me-1" [class]="edicion() ? 'bi-save' : 'bi-send'"></i>{{ edicion() ? 'Guardar cambios' : 'Publicar tema' }}</button>
             </div>
           </form>
         </div>
@@ -78,53 +73,39 @@ export class FormTema implements OnInit {
 
   protected readonly categorias = inject(CategoriaService);
   private readonly foro = inject(ForoService);
-  private readonly auth = inject(AuthService);
+  private readonly location = inject(Location);
   private readonly fb = inject(FormBuilder);
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
   private readonly notificaciones = inject(NotificacionService);
 
   protected readonly edicion = signal(false);
+  protected readonly enviando = signal(false);
 
   protected readonly form = this.fb.group({
     titulo: ['', [Validators.required, Validators.minLength(5), Validators.maxLength(200), sinSoloEspacios()]],
     idCategoria: [null as number | null, [Validators.required]],
     contenido: ['', [Validators.required, Validators.minLength(20), Validators.maxLength(4000), sinSoloEspacios()]],
-    etiquetas: ['', [Validators.maxLength(120), etiquetasValidas()]],
   });
 
   private readonly contenido = toSignal(this.form.controls.contenido.valueChanges, { initialValue: '' });
   protected readonly largo = computed(() => (this.contenido() ?? '').length);
 
   ngOnInit(): void {
-    const id = this.id();
-    if (id) {
-      const p = this.foro.obtener(Number(id));
-      if (!p || p.idUsuario !== this.auth.usuarioActual()?.id || p.estado !== 'ACTIVO') {
-        this.notificaciones.error('Solo puedes editar tus propios temas activos.');
-        this.router.navigate(['/mis-publicaciones']);
-        return;
-      }
+    this.categorias.cargar().subscribe({
+      next: () => this.preseleccionarCategoria(),
+      error: (error) => this.notificaciones.errorApi(error),
+    });
+    if (this.id()) {
       this.edicion.set(true);
-      this.form.setValue({
-        titulo: p.titulo,
-        idCategoria: p.idCategoria,
-        contenido: p.contenido,
-        etiquetas: p.etiquetas.join(', '),
+      this.foro.cargarMiContenido().subscribe({
+        next: () => this.cargarTema(Number(this.id())),
+        error: (error) => this.notificaciones.errorApi(error),
       });
-    } else {
-      const categoria = Number(this.route.snapshot.queryParamMap.get('categoria'));
-      if (categoria && this.categorias.buscarPorId(categoria)) {
-        this.form.controls.idCategoria.setValue(categoria);
-      }
     }
   }
 
   protected guardar(): void {
-    const usuario = this.auth.usuarioActual();
-    if (!usuario) {
-      return;
-    }
     if (this.form.invalid) {
       this.form.markAllAsTouched();
       this.notificaciones.aviso('Revisa los campos marcados en rojo.');
@@ -135,22 +116,39 @@ export class FormTema implements OnInit {
       titulo: v.titulo ?? '',
       contenido: v.contenido ?? '',
       idCategoria: v.idCategoria as number,
-      etiquetas: convertirEtiquetas(v.etiquetas ?? ''),
     };
 
-    if (this.edicion()) {
-      const id = Number(this.id());
-      this.foro.editar(id, datos);
-      this.notificaciones.exito('Los cambios del tema fueron guardados.');
-      this.router.navigate(['/temas', id]);
-    } else {
-      const nuevo = this.foro.publicar(datos, usuario.id);
-      this.notificaciones.exito('Tu tema ya está disponible en el foro.', 'Tema publicado');
-      this.router.navigate(['/temas', nuevo.id]);
-    }
+    this.enviando.set(true);
+    const solicitud = this.edicion() ? this.foro.editar(Number(this.id()), datos) : this.foro.publicar(datos);
+    solicitud.pipe(finalize(() => this.enviando.set(false))).subscribe({
+      next: (tema) => {
+        this.notificaciones.exito(
+          this.edicion() ? 'Los cambios del tema fueron guardados.' : 'Tu tema ya está disponible en el foro.',
+        );
+        void this.router.navigate(['/temas', tema.id]);
+      },
+      error: (error) => this.notificaciones.errorApi(error),
+    });
   }
 
   protected cancelar(): void {
-    history.length > 1 ? history.back() : this.router.navigate(['/']);
+    this.location.back();
+  }
+
+  private preseleccionarCategoria(): void {
+    const categoria = Number(this.route.snapshot.queryParamMap.get('categoria'));
+    if (!this.edicion() && this.categorias.buscarPorId(categoria)) {
+      this.form.controls.idCategoria.setValue(categoria);
+    }
+  }
+
+  private cargarTema(id: number): void {
+    const p = this.foro.misPublicaciones().find((tema) => tema.id === id);
+    if (p?.estado !== 'ACTIVO') {
+      this.notificaciones.error('Solo puedes editar tus propios temas activos.');
+      void this.router.navigate(['/mis-publicaciones']);
+      return;
+    }
+    this.form.setValue({ titulo: p.titulo, idCategoria: p.idCategoria, contenido: p.contenido });
   }
 }

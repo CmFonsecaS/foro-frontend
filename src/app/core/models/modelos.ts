@@ -1,6 +1,6 @@
 /**
  * MODELO (patrón MVC): estructuras de datos del Sistema de Foros en Línea.
- * Reflejan las tablas de Oracle (USUARIOS, ROLES, CATEGORIAS, PUBLICACIONES, COMENTARIOS).
+ * Reflejan la información que entregan los microservicios.
  */
 
 export type Rol = 'ADMIN' | 'MODERADOR' | 'USUARIO';
@@ -11,20 +11,16 @@ export interface Usuario {
   id: number;
   nombre: string;
   email: string;
-  /** Solo para la demo sin backend: la API real guarda un hash BCrypt. */
-  password: string;
   rol: Rol;
   estado: EstadoUsuario;
   fechaCreacion: string;
-  bio?: string;
-  ciudad?: string;
-  fechaNacimiento?: string;
 }
 
 export interface Categoria {
   id: number;
   nombre: string;
   descripcion: string;
+  /** Ícono y color son propios de la interfaz (ver estilos-categoria.ts). */
   icono: string;
   color: string;
 }
@@ -34,24 +30,35 @@ export interface Publicacion {
   titulo: string;
   contenido: string;
   idUsuario: number;
+  autor: string;
   idCategoria: number;
+  categoria: string;
+  colorCategoria: string;
+  iconoCategoria: string;
   estado: EstadoContenido;
   fechaCreacion: string;
-  fechaEdicion?: string;
-  motivoBaneo?: string;
-  etiquetas: string[];
-  vistas: number;
+  cantidadComentarios: number;
 }
 
 export interface Comentario {
   id: number;
   contenido: string;
   idPublicacion: number;
+  tituloPublicacion: string;
   idUsuario: number;
+  autor: string;
   estado: EstadoContenido;
   fechaCreacion: string;
-  motivoBaneo?: string;
 }
+
+/** Publicación junto con los comentarios que puede ver el usuario. */
+export interface DetallePublicacion {
+  publicacion: Publicacion;
+  comentarios: Comentario[];
+}
+
+export type DatosPublicacion = Pick<Publicacion, 'titulo' | 'contenido' | 'idCategoria'>;
+export type DatosCategoria = Pick<Categoria, 'nombre' | 'descripcion'>;
 
 /** Descripción legible de cada rol y sus privilegios. */
 export const ROLES: Record<Rol, { nombre: string; descripcion: string; clase: string }> = {

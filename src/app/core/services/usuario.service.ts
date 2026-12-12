@@ -1,74 +1,47 @@
-import { computed, Injectable } from '@angular/core';
+import { computed, inject, Injectable, signal } from '@angular/core';
+import { Observable, tap } from 'rxjs';
 
-import { USUARIOS_INICIALES } from '../data/datos-iniciales';
+import { UsuariosApi } from '../api/usuarios.api';
 import { EstadoUsuario, Rol, Usuario } from '../models/modelos';
-import { RepositorioLocal } from './repositorio-local';
 
 /**
- * Servicio Singleton que administra la colección de usuarios.
- * Equivale en el FrontEnd al microservicio usuarios-service.
+ * Servicio Singleton de usuarios: registro público y gestión por parte del ADMIN.
  */
 @Injectable({ providedIn: 'root' })
 export class UsuarioService {
-  private readonly repo = new RepositorioLocal<Usuario>('agora.usuarios', USUARIOS_INICIALES);
+  private readonly api = inject(UsuariosApi);
 
-  readonly usuarios = this.repo.todos;
-  readonly activos = computed(() => this.usuarios().filter((u) => u.estado === 'ACTIVO').length);
+  private readonly lista = signal<Usuario[]>([]);
+  readonly usuarios = this.lista.asReadonly();
+  readonly activos = computed(() => this.lista().filter((u) => u.estado === 'ACTIVO').length);
 
-  buscarPorId(id: number): Usuario | undefined {
-    return this.repo.buscarPorId(id);
+  /** Vacía la lista y la vuelve a pedir, para que la vista descarte cambios no guardados. */
+  cargar(): Observable<Usuario[]> {
+    this.lista.set([]);
+    return this.api.listar().pipe(tap((usuarios) => this.lista.set(usuarios)));
   }
 
-  buscarPorEmail(email: string): Usuario | undefined {
-    const normalizado = email.trim().toLowerCase();
-    return this.usuarios().find((u) => u.email === normalizado);
-  }
-
-  existeEmail(email: string, excluirId?: number): boolean {
-    const usuario = this.buscarPorEmail(email);
-    return !!usuario && usuario.id !== excluirId;
-  }
-
-  nombreDe(id: number): string {
-    return this.buscarPorId(id)?.nombre ?? 'Usuario eliminado';
-  }
-
-  registrar(datos: Pick<Usuario, 'nombre' | 'email' | 'password' | 'fechaNacimiento' | 'ciudad'>): Usuario {
-    return this.repo.agregar({
-      ...datos,
+  registrar(datos: { nombre: string; email: string; password: string }): Observable<Usuario> {
+    return this.api.registrar({
       nombre: datos.nombre.trim(),
       email: datos.email.trim().toLowerCase(),
-      rol: 'USUARIO',
-      estado: 'ACTIVO',
-      fechaCreacion: new Date().toISOString(),
+      password: datos.password,
     });
   }
 
-  actualizarPerfil(id: number, cambios: Partial<Pick<Usuario, 'nombre' | 'email' | 'bio' | 'ciudad' | 'fechaNacimiento'>>): Usuario | undefined {
-    const limpio = { ...cambios };
-    if (limpio.email) {
-      limpio.email = limpio.email.trim().toLowerCase();
-    }
-    return this.repo.actualizar(id, limpio);
+  cambiarRol(id: number, rol: Rol): Observable<Usuario> {
+    return this.api.cambiarRol(id, rol).pipe(tap((u) => this.reemplazar(u)));
   }
 
-  cambiarPassword(id: number, password: string): void {
-    this.repo.actualizar(id, { password });
+  cambiarEstado(id: number, estado: EstadoUsuario): Observable<Usuario> {
+    return this.api.cambiarEstado(id, estado).pipe(tap((u) => this.reemplazar(u)));
   }
 
-  cambiarRol(id: number, rol: Rol): void {
-    this.repo.actualizar(id, { rol });
+  eliminar(id: number): Observable<void> {
+    return this.api.eliminar(id).pipe(tap(() => this.lista.update((lista) => lista.filter((u) => u.id !== id))));
   }
 
-  cambiarEstado(id: number, estado: EstadoUsuario): void {
-    this.repo.actualizar(id, { estado });
-  }
-
-  eliminar(id: number): void {
-    this.repo.eliminar(id);
-  }
-
-  restablecer(): void {
-    this.repo.restablecer();
+  private reemplazar(usuario: Usuario): void {
+    this.lista.update((lista) => lista.map((u) => (u.id === usuario.id ? usuario : u)));
   }
 }

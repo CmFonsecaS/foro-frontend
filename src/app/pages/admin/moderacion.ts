@@ -1,11 +1,13 @@
 import { DatePipe } from '@angular/common';
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, computed, inject, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
+import { finalize, Observable } from 'rxjs';
 
 import { EstadoContenido } from '../../core/models/modelos';
 import { ForoService } from '../../core/services/foro.service';
 import { NotificacionService } from '../../core/services/notificacion.service';
+import { Cargando } from '../../shared/cargando';
 import { ConfirmacionService } from '../../shared/confirmacion.service';
 
 type Vista = 'temas' | 'comentarios';
@@ -17,7 +19,7 @@ type Filtro = 'TODOS' | EstadoContenido;
  */
 @Component({
   selector: 'app-moderacion',
-  imports: [DatePipe, FormsModule, RouterLink],
+  imports: [Cargando, DatePipe, FormsModule, RouterLink],
   template: `
     <section class="encabezado-pagina">
       <div class="container py-4">
@@ -70,7 +72,9 @@ type Filtro = 'TODOS' | EstadoContenido;
         </div>
 
         <div class="table-responsive">
-          @if (vista() === 'temas') {
+          @if (cargando()) {
+            <app-cargando />
+          } @else if (vista() === 'temas') {
             <table class="table table-hover align-middle mb-0">
               <thead class="table-light">
                 <tr><th>Tema</th><th class="d-none d-md-table-cell">Autor</th><th class="d-none d-lg-table-cell">Fecha</th><th>Estado</th><th class="text-end">Acción</th></tr>
@@ -81,7 +85,6 @@ type Filtro = 'TODOS' | EstadoContenido;
                     <td>
                       <a [routerLink]="['/temas', p.id]" class="fw-semibold">{{ p.titulo }}</a>
                       <div class="small text-body-secondary">{{ p.categoria }}</div>
-                      @if (p.motivoBaneo) { <div class="small text-danger">Motivo: {{ p.motivoBaneo }}</div> }
                     </td>
                     <td class="d-none d-md-table-cell">{{ p.autor }}</td>
                     <td class="d-none d-lg-table-cell small">{{ p.fechaCreacion | date: 'd MMM y' }}</td>
@@ -107,10 +110,7 @@ type Filtro = 'TODOS' | EstadoContenido;
               <tbody>
                 @for (c of comentarios(); track c.id) {
                   <tr>
-                    <td class="text-break">
-                      {{ c.contenido }}
-                      @if (c.motivoBaneo) { <div class="small text-danger">Motivo: {{ c.motivoBaneo }}</div> }
-                    </td>
+                    <td class="text-break">{{ c.contenido }}</td>
                     <td class="d-none d-md-table-cell">{{ c.autor }}</td>
                     <td class="d-none d-lg-table-cell small"><a [routerLink]="['/temas', c.idPublicacion]">{{ c.tituloPublicacion }}</a></td>
                     <td><span class="badge" [class]="c.estado === 'ACTIVO' ? 'text-bg-success' : 'text-bg-danger'">{{ c.estado }}</span></td>
@@ -133,7 +133,7 @@ type Filtro = 'TODOS' | EstadoContenido;
     </section>
   `,
 })
-export class Moderacion {
+export class Moderacion implements OnInit {
   private readonly foro = inject(ForoService);
   private readonly confirmacion = inject(ConfirmacionService);
   private readonly notificaciones = inject(NotificacionService);
@@ -141,6 +141,7 @@ export class Moderacion {
   protected readonly vista = signal<Vista>('temas');
   protected readonly filtro = signal<Filtro>('TODOS');
   protected readonly texto = signal('');
+  protected readonly cargando = signal(true);
 
   protected readonly resumen = computed(() => {
     const e = this.foro.estadisticas();
@@ -155,53 +156,59 @@ export class Moderacion {
   protected readonly temas = computed(() =>
     this.foro
       .publicaciones()
-      .filter((p) => this.coincide(p.estado, `${p.titulo} ${p.autor}`))
-      .sort((a, b) => b.fechaCreacion.localeCompare(a.fechaCreacion)),
+      .filter((p) => this.coincide(p.estado, `${p.titulo} ${p.autor}`)),
   );
 
   protected readonly comentarios = computed(() =>
     this.foro
       .comentarios()
-      .filter((c) => this.coincide(c.estado, `${c.contenido} ${c.autor}`))
-      .sort((a, b) => b.fechaCreacion.localeCompare(a.fechaCreacion)),
+      .filter((c) => this.coincide(c.estado, `${c.contenido} ${c.autor}`)),
   );
 
+  ngOnInit(): void {
+    this.foro
+      .cargarModeracion()
+      .pipe(finalize(() => this.cargando.set(false)))
+      .subscribe({ error: (error) => this.notificaciones.errorApi(error) });
+  }
+
   protected async banearTema(id: number, titulo: string): Promise<void> {
-    const r = await this.confirmacion.confirmar({
+    const aceptado = await this.confirmacion.confirmar({
       titulo: 'Banear tema',
       mensaje: `"${titulo}" dejará de ser visible en el foro.`,
       textoAceptar: 'Banear',
       claseAceptar: 'btn-warning',
-      pedirMotivo: true,
     });
-    if (r.aceptado) {
-      this.foro.moderarPublicacion(id, 'BANEADO', r.motivo);
-      this.notificaciones.aviso('Tema baneado correctamente.', 'Moderación');
+    if (aceptado) {
+      this.ejecutar(this.foro.moderarPublicacion(id, 'BANEADO'), 'Tema baneado correctamente.');
     }
   }
 
   protected reactivarTema(id: number): void {
-    this.foro.moderarPublicacion(id, 'ACTIVO');
-    this.notificaciones.exito('El tema fue reactivado.', 'Moderación');
+    this.ejecutar(this.foro.moderarPublicacion(id, 'ACTIVO'), 'El tema fue reactivado.');
   }
 
   protected async banearComentario(id: number): Promise<void> {
-    const r = await this.confirmacion.confirmar({
+    const aceptado = await this.confirmacion.confirmar({
       titulo: 'Banear comentario',
       mensaje: 'El comentario dejará de mostrarse en el foro.',
       textoAceptar: 'Banear',
       claseAceptar: 'btn-warning',
-      pedirMotivo: true,
     });
-    if (r.aceptado) {
-      this.foro.moderarComentario(id, 'BANEADO', r.motivo);
-      this.notificaciones.aviso('Comentario baneado correctamente.', 'Moderación');
+    if (aceptado) {
+      this.ejecutar(this.foro.moderarComentario(id, 'BANEADO'), 'Comentario baneado correctamente.');
     }
   }
 
   protected reactivarComentario(id: number): void {
-    this.foro.moderarComentario(id, 'ACTIVO');
-    this.notificaciones.exito('El comentario fue reactivado.', 'Moderación');
+    this.ejecutar(this.foro.moderarComentario(id, 'ACTIVO'), 'El comentario fue reactivado.');
+  }
+
+  private ejecutar(accion: Observable<unknown>, mensaje: string): void {
+    accion.subscribe({
+      next: () => this.notificaciones.exito(mensaje, 'Moderación'),
+      error: (error) => this.notificaciones.errorApi(error),
+    });
   }
 
   private coincide(estado: EstadoContenido, texto: string): boolean {

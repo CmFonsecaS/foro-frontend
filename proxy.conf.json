@@ -1,0 +1,8 @@
+{
+  "/api/auth": { "target": "http://localhost:8081" },
+  "/api/usuarios": { "target": "http://localhost:8081" },
+  "/api/categorias": { "target": "http://localhost:8082" },
+  "/api/publicaciones": { "target": "http://localhost:8082" },
+  "/api/comentarios": { "target": "http://localhost:8082" },
+  "/api/foro": { "target": "http://localhost:8083" }
+}

@@ -1,7 +1,9 @@
-import { Component, inject, signal } from '@angular/core';
+import { Component, inject, OnInit, signal } from '@angular/core';
 import { AbstractControl, FormBuilder, ReactiveFormsModule, ValidationErrors, Validators } from '@angular/forms';
+import { finalize, forkJoin } from 'rxjs';
 
 import { PluralPipe } from '../../shared/plural.pipe';
+import { estiloCategoria } from '../../core/models/estilos-categoria';
 import { Categoria } from '../../core/models/modelos';
 import { CategoriaService } from '../../core/services/categoria.service';
 import { ForoService } from '../../core/services/foro.service';
@@ -11,7 +13,7 @@ import { ConfirmacionService } from '../../shared/confirmacion.service';
 import { ErrorCampo } from '../../shared/error-campo';
 
 /**
- * CRUD de categorías (ADMIN). Equivale a /api/categorias de administracion-service.
+ * CRUD de categorías (ADMIN) mediante /api/categorias de administracion-service.
  */
 @Component({
   selector: 'app-admin-categorias',
@@ -34,20 +36,9 @@ import { ErrorCampo } from '../../shared/error-campo';
                 [class.is-invalid]="form.controls.descripcion.invalid && form.controls.descripcion.touched"></textarea>
               <app-error-campo [control]="form.controls.descripcion" etiqueta="La descripción" />
             </div>
-            <div class="row g-2">
-              <div class="col-8">
-                <label for="iconoCat" class="form-label">Ícono</label>
-                <select id="iconoCat" class="form-select" formControlName="icono" required>
-                  @for (i of iconos; track i.clase) { <option [value]="i.clase">{{ i.nombre }}</option> }
-                </select>
-              </div>
-              <div class="col-4">
-                <label for="colorCat" class="form-label">Color</label>
-                <input id="colorCat" type="color" class="form-control form-control-color w-100" formControlName="color" required />
-              </div>
-            </div>
-            <div class="mt-3 p-2 rounded border d-flex align-items-center gap-2" [style.--color-cat]="form.controls.color.value">
-              <span class="icono-categoria"><i class="bi" [class]="form.controls.icono.value"></i></span>
+            @let estilo = estiloDe(form.controls.nombre.value);
+            <div class="mt-3 p-2 rounded border d-flex align-items-center gap-2" [style.--color-cat]="estilo.color">
+              <span class="icono-categoria"><i class="bi" [class]="estilo.icono"></i></span>
               <span class="fw-semibold">{{ form.controls.nombre.value || 'Vista previa' }}</span>
             </div>
           </div>
@@ -55,7 +46,7 @@ import { ErrorCampo } from '../../shared/error-campo';
             @if (editando()) {
               <button type="button" class="btn btn-outline-secondary" (click)="cancelar()">Cancelar</button>
             }
-            <button type="submit" class="btn btn-primario"><i class="bi bi-save me-1"></i>{{ editando() ? 'Guardar' : 'Crear' }}</button>
+            <button type="submit" class="btn btn-primario" [disabled]="guardando()"><i class="bi bi-save me-1"></i>{{ editando() ? 'Guardar' : 'Crear' }}</button>
           </div>
         </form>
       </div>
@@ -78,7 +69,7 @@ import { ErrorCampo } from '../../shared/error-campo';
     </div>
   `,
 })
-export class AdminCategorias {
+export class AdminCategorias implements OnInit {
   protected readonly categorias = inject(CategoriaService);
   protected readonly foro = inject(ForoService);
   private readonly fb = inject(FormBuilder);
@@ -86,30 +77,21 @@ export class AdminCategorias {
   private readonly notificaciones = inject(NotificacionService);
 
   protected readonly editando = signal<number | null>(null);
-
-  protected readonly iconos = [
-    { clase: 'bi-cpu', nombre: 'Procesador' },
-    { clase: 'bi-code-slash', nombre: 'Código' },
-    { clase: 'bi-controller', nombre: 'Control de juego' },
-    { clase: 'bi-mortarboard', nombre: 'Educación' },
-    { clase: 'bi-rocket-takeoff', nombre: 'Cohete' },
-    { clase: 'bi-film', nombre: 'Película' },
-    { clase: 'bi-music-note-beamed', nombre: 'Música' },
-    { clase: 'bi-trophy', nombre: 'Deportes' },
-    { clase: 'bi-book', nombre: 'Libros' },
-    { clase: 'bi-chat-heart', nombre: 'Comunidad' },
-  ];
+  protected readonly guardando = signal(false);
+  protected readonly estiloDe = estiloCategoria;
 
   protected readonly form = this.fb.nonNullable.group({
     nombre: ['', [Validators.required, Validators.minLength(3), Validators.maxLength(100), sinSoloEspacios(), this.nombreUnico()]],
     descripcion: ['', [Validators.required, Validators.minLength(10), Validators.maxLength(255), sinSoloEspacios()]],
-    icono: ['bi-chat-heart', [Validators.required]],
-    color: ['#1f3a5f', [Validators.required, Validators.pattern(/^#[0-9a-fA-F]{6}$/)]],
   });
+
+  ngOnInit(): void {
+    forkJoin([this.foro.cargarPortada(), this.foro.cargarModeracion()]).subscribe({ error: (error) => this.notificaciones.errorApi(error) });
+  }
 
   protected editar(c: Categoria): void {
     this.editando.set(c.id);
-    this.form.reset({ nombre: c.nombre, descripcion: c.descripcion, icono: c.icono, color: c.color });
+    this.form.reset({ nombre: c.nombre, descripcion: c.descripcion });
   }
 
   protected cancelar(): void {
@@ -124,14 +106,16 @@ export class AdminCategorias {
     }
     const datos = this.form.getRawValue();
     const id = this.editando();
-    if (id) {
-      this.categorias.actualizar(id, datos);
-      this.notificaciones.exito('Categoría actualizada.');
-    } else {
-      this.categorias.crear(datos);
-      this.notificaciones.exito('Categoría creada.');
-    }
-    this.cancelar();
+    const solicitud = id ? this.categorias.actualizar(id, datos) : this.categorias.crear(datos);
+
+    this.guardando.set(true);
+    solicitud.pipe(finalize(() => this.guardando.set(false))).subscribe({
+      next: () => {
+        this.notificaciones.exito(id ? 'Categoría actualizada.' : 'Categoría creada.');
+        this.cancelar();
+      },
+      error: (error) => this.notificaciones.errorApi(error),
+    });
   }
 
   protected async eliminar(c: Categoria): Promise<void> {
@@ -139,14 +123,16 @@ export class AdminCategorias {
       this.notificaciones.aviso('La categoría tiene temas asociados y no puede eliminarse.', 'No se puede eliminar');
       return;
     }
-    const r = await this.confirmacion.confirmar({
+    const aceptado = await this.confirmacion.confirmar({
       titulo: 'Eliminar categoría',
       mensaje: `¿Eliminar la categoría "${c.nombre}"?`,
       textoAceptar: 'Eliminar',
     });
-    if (r.aceptado) {
-      this.categorias.eliminar(c.id);
-      this.notificaciones.exito('Categoría eliminada.');
+    if (aceptado) {
+      this.categorias.eliminar(c.id).subscribe({
+        next: () => this.notificaciones.exito('Categoría eliminada.'),
+        error: (error) => this.notificaciones.errorApi(error),
+      });
     }
   }
 

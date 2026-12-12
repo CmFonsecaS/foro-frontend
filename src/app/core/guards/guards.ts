@@ -14,9 +14,10 @@ export const authGuard: CanActivateFn = (_route, state) => {
   const auth = inject(AuthService);
   const router = inject(Router);
 
-  if (auth.autenticado()) {
+  if (auth.autenticado() && auth.token()) {
     return true;
   }
+  auth.logout(); // descarta una sesión con el token vencido
   inject(NotificacionService).aviso('Debes iniciar sesión para acceder a esta página.');
   return router.createUrlTree(['/login'], { queryParams: { volver: state.url } });
 };

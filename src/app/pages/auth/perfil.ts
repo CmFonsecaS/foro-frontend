@@ -1,17 +1,17 @@
 import { DatePipe } from '@angular/common';
 import { Component, computed, inject, OnInit, signal } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
-import { AbstractControl, FormBuilder, ReactiveFormsModule, ValidationErrors, Validators } from '@angular/forms';
+import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
+import { Router } from '@angular/router';
+import { finalize } from 'rxjs';
 
 import { ROLES } from '../../core/models/modelos';
 import { AuthService } from '../../core/services/auth.service';
 import { ForoService } from '../../core/services/foro.service';
 import { NotificacionService } from '../../core/services/notificacion.service';
-import { UsuarioService } from '../../core/services/usuario.service';
 import {
   camposIguales,
   correoValido,
-  edadMinima,
   nombrePersona,
   passwordSegura,
   sinSoloEspacios,
@@ -35,9 +35,6 @@ import { RequisitosPassword } from '../../shared/requisitos-password';
                 <p class="text-body-secondary mb-2">{{ u.email }}</p>
                 <span class="badge mb-3" [class]="roles[u.rol].clase">{{ roles[u.rol].nombre }}</span>
                 <p class="small text-body-secondary">{{ roles[u.rol].descripcion }}</p>
-                @if (u.bio) {
-                  <p class="fst-italic">"{{ u.bio }}"</p>
-                }
                 <div class="row text-center g-2 mt-2">
                   <div class="col-6"><div class="estadistica"><strong>{{ resumen().publicaciones }}</strong><span>Temas</span></div></div>
                   <div class="col-6"><div class="estadistica"><strong>{{ resumen().comentarios }}</strong><span>Comentarios</span></div></div>
@@ -65,33 +62,12 @@ import { RequisitosPassword } from '../../shared/requisitos-password';
                       <input id="email" type="email" class="form-control" formControlName="email" required maxlength="150"
                         [class.is-invalid]="formPerfil.controls.email.invalid && formPerfil.controls.email.touched" />
                       <app-error-campo [control]="formPerfil.controls.email" etiqueta="El correo" />
-                    </div>
-                    <div class="col-12 col-md-6">
-                      <label for="ciudad" class="form-label">Ciudad</label>
-                      <input id="ciudad" class="form-control" formControlName="ciudad" maxlength="60"
-                        [class.is-invalid]="formPerfil.controls.ciudad.invalid && formPerfil.controls.ciudad.touched" />
-                      <app-error-campo [control]="formPerfil.controls.ciudad" etiqueta="La ciudad" />
-                    </div>
-                    <div class="col-12 col-md-6">
-                      <label for="fecha" class="form-label">Fecha de nacimiento</label>
-                      <input id="fecha" type="date" class="form-control" formControlName="fechaNacimiento" [attr.max]="hoy"
-                        [class.is-invalid]="formPerfil.controls.fechaNacimiento.invalid && formPerfil.controls.fechaNacimiento.touched" />
-                      <app-error-campo [control]="formPerfil.controls.fechaNacimiento" etiqueta="La fecha" />
-                    </div>
-                    <div class="col-12">
-                      <label for="bio" class="form-label">Sobre mí</label>
-                      <textarea id="bio" class="form-control" rows="3" formControlName="bio" maxlength="250"
-                        placeholder="Cuéntale a la comunidad sobre ti"
-                        [class.is-invalid]="formPerfil.controls.bio.invalid && formPerfil.controls.bio.touched"></textarea>
-                      <div class="d-flex justify-content-between">
-                        <app-error-campo [control]="formPerfil.controls.bio" etiqueta="La descripción" />
-                        <small class="text-body-secondary ms-auto">{{ largoBio() }}/250</small>
-                      </div>
+                      <div class="form-text">Si lo cambias, deberás iniciar sesión nuevamente.</div>
                     </div>
                   </div>
                   <div class="d-flex flex-wrap gap-2 justify-content-end mt-4">
                     <button type="button" class="btn btn-outline-secondary" (click)="cargarPerfil()" [disabled]="formPerfil.pristine">Descartar cambios</button>
-                    <button type="submit" class="btn btn-primario" [disabled]="formPerfil.pristine"><i class="bi bi-save me-1"></i>Guardar cambios</button>
+                    <button type="submit" class="btn btn-primario" [disabled]="formPerfil.pristine || guardando()"><i class="bi bi-save me-1"></i>Guardar cambios</button>
                   </div>
                 </form>
               </div>
@@ -130,7 +106,7 @@ import { RequisitosPassword } from '../../shared/requisitos-password';
                     <div class="col-12"><app-requisitos-password [valor]="nuevaPassword()" /></div>
                   </div>
                   <div class="text-end mt-3">
-                    <button type="submit" class="btn btn-primario"><i class="bi bi-key me-1"></i>Actualizar contraseña</button>
+                    <button type="submit" class="btn btn-primario" [disabled]="guardando()"><i class="bi bi-key me-1"></i>Actualizar contraseña</button>
                   </div>
                 </form>
               </div>
@@ -144,28 +120,22 @@ import { RequisitosPassword } from '../../shared/requisitos-password';
 export class Perfil implements OnInit {
   private readonly fb = inject(FormBuilder);
   private readonly auth = inject(AuthService);
-  private readonly usuarios = inject(UsuarioService);
+  private readonly router = inject(Router);
   private readonly foro = inject(ForoService);
   private readonly notificaciones = inject(NotificacionService);
 
   protected readonly roles = ROLES;
   protected readonly usuario = this.auth.usuarioActual;
-  protected readonly hoy = new Date().toISOString().slice(0, 10);
+  protected readonly guardando = signal(false);
 
-  protected readonly resumen = computed(() => {
-    const id = this.usuario()?.id ?? 0;
-    return {
-      publicaciones: this.foro.publicacionesDe(id).length,
-      comentarios: this.foro.comentarios().filter((c) => c.idUsuario === id).length,
-    };
-  });
+  protected readonly resumen = computed(() => ({
+    publicaciones: this.foro.misPublicaciones().length,
+    comentarios: this.foro.misComentarios().length,
+  }));
 
   protected readonly formPerfil = this.fb.nonNullable.group({
     nombre: ['', [Validators.required, Validators.minLength(3), Validators.maxLength(100), sinSoloEspacios(), nombrePersona()]],
-    email: ['', [Validators.required, Validators.email, correoValido(), Validators.maxLength(150), this.emailDisponible()]],
-    ciudad: ['', [Validators.maxLength(60), nombrePersona()]],
-    fechaNacimiento: ['', [edadMinima(13)]],
-    bio: ['', [Validators.maxLength(250), sinSoloEspacios()]],
+    email: ['', [Validators.required, Validators.email, correoValido(), Validators.maxLength(150)]],
   });
 
   protected readonly formPassword = this.fb.nonNullable.group(
@@ -177,12 +147,11 @@ export class Perfil implements OnInit {
     { validators: camposIguales('nueva', 'confirmacion') },
   );
 
-  private readonly bio = toSignal(this.formPerfil.controls.bio.valueChanges, { initialValue: '' });
-  protected readonly largoBio = computed(() => (this.bio() ?? '').length);
   protected readonly nuevaPassword = toSignal(this.formPassword.controls.nueva.valueChanges, { initialValue: '' });
 
   ngOnInit(): void {
     this.cargarPerfil();
+    this.foro.cargarMiContenido().subscribe({ error: (error) => this.notificaciones.errorApi(error) });
   }
 
   protected cargarPerfil(): void {
@@ -193,9 +162,6 @@ export class Perfil implements OnInit {
     this.formPerfil.reset({
       nombre: u.nombre,
       email: u.email,
-      ciudad: u.ciudad ?? '',
-      fechaNacimiento: u.fechaNacimiento ?? '',
-      bio: u.bio ?? '',
     });
   }
 
@@ -208,16 +174,29 @@ export class Perfil implements OnInit {
       this.formPerfil.markAllAsTouched();
       return;
     }
-    const datos = this.formPerfil.getRawValue();
-    this.usuarios.actualizarPerfil(u.id, {
-      nombre: datos.nombre.trim(),
-      email: datos.email,
-      ciudad: datos.ciudad.trim() || undefined,
-      fechaNacimiento: datos.fechaNacimiento || undefined,
-      bio: datos.bio.trim() || undefined,
-    });
-    this.cargarPerfil();
-    this.notificaciones.exito('Tus datos fueron actualizados.', 'Perfil guardado');
+    this.guardando.set(true);
+    this.auth
+      .actualizarPerfil(this.formPerfil.getRawValue())
+      .pipe(finalize(() => this.guardando.set(false)))
+      .subscribe({
+        next: ({ cerroSesion }) => {
+          if (cerroSesion) {
+            this.notificaciones.info('Cambiaste tu correo: inicia sesión con la nueva dirección.', 'Perfil guardado');
+            void this.router.navigate(['/login']);
+            return;
+          }
+          this.cargarPerfil();
+          this.notificaciones.exito('Tus datos fueron actualizados.', 'Perfil guardado');
+        },
+        error: (error) => {
+          if (error.status === 409) {
+            this.formPerfil.controls.email.setErrors({ emailDuplicado: true });
+            this.formPerfil.controls.email.markAsTouched();
+          } else {
+            this.notificaciones.errorApi(error);
+          }
+        },
+      });
   }
 
   protected cambiarPassword(): void {
@@ -230,22 +209,27 @@ export class Perfil implements OnInit {
       return;
     }
     const { actual, nueva } = this.formPassword.getRawValue();
-    if (actual !== u.password) {
-      this.formPassword.controls.actual.setErrors({ incorrecta: true });
-      this.notificaciones.error('La contraseña actual no es correcta.');
-      return;
-    }
     if (actual === nueva) {
       this.notificaciones.aviso('La nueva contraseña debe ser distinta de la actual.');
       return;
     }
-    this.usuarios.cambiarPassword(u.id, nueva);
-    this.formPassword.reset();
-    this.notificaciones.exito('Tu contraseña fue actualizada.', 'Contraseña cambiada');
-  }
-
-  private emailDisponible() {
-    return (control: AbstractControl): ValidationErrors | null =>
-      control.value && this.usuarios.existeEmail(control.value, this.usuario()?.id) ? { emailDuplicado: true } : null;
+    this.guardando.set(true);
+    this.auth
+      .cambiarPassword(actual, nueva)
+      .pipe(finalize(() => this.guardando.set(false)))
+      .subscribe({
+        next: () => {
+          this.formPassword.reset();
+          this.notificaciones.exito('Tu contraseña fue actualizada.', 'Contraseña cambiada');
+        },
+        error: (error) => {
+          if (error.status === 400) {
+            this.formPassword.controls.actual.setErrors({ incorrecta: true });
+            this.formPassword.controls.actual.markAsTouched();
+          } else {
+            this.notificaciones.errorApi(error);
+          }
+        },
+      });
   }
 }
